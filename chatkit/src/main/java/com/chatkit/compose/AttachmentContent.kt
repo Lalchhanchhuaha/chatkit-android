@@ -72,6 +72,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -543,6 +544,7 @@ private fun MediaAlbumGallery(
     var previewImageName by remember { mutableStateOf<String?>(null) }
     var previewVideoUri by remember { mutableStateOf<Uri?>(null) }
     var previewVideoDuration by remember { mutableStateOf<Long?>(null) }
+    var openedPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     val title = if (isVideo) {
         "${attachments.size} videos"
     } else {
@@ -597,7 +599,8 @@ private fun MediaAlbumGallery(
                         automaticallyLoadsImages = automaticallyLoadsImages,
                         automaticallySavesDownloadedMediaToPhotos = automaticallySavesDownloadedMediaToPhotos,
                         attachmentResolver = attachmentResolver,
-                        onOpen = { uri ->
+                        onOpen = { uri, bitmap ->
+                            openedPreview = bitmap
                             if (isVideo) {
                                 previewVideoUri = uri
                                 previewVideoDuration = attachment.durationMillis
@@ -616,14 +619,22 @@ private fun MediaAlbumGallery(
         FullScreenImagePreview(
             uri = uri,
             fileName = previewImageName,
-            onDismiss = { previewImageUri = null },
+            initialPreview = openedPreview,
+            onDismiss = {
+                previewImageUri = null
+                openedPreview = null
+            },
         )
     }
     previewVideoUri?.let { uri ->
         FullScreenVideoPreview(
             uri = uri,
             fallbackDurationMillis = previewVideoDuration,
-            onDismiss = { previewVideoUri = null },
+            initialPreview = openedPreview,
+            onDismiss = {
+                previewVideoUri = null
+                openedPreview = null
+            },
         )
     }
 }
@@ -635,7 +646,7 @@ private fun MediaAlbumGalleryRow(
     automaticallyLoadsImages: Boolean,
     automaticallySavesDownloadedMediaToPhotos: Boolean,
     attachmentResolver: AttachmentResolver,
-    onOpen: (Uri) -> Unit,
+    onOpen: (Uri, ImageBitmap?) -> Unit,
 ) {
     val context = LocalContext.current
     // Host resolvers may do blocking file or crypto work, so keep them off the main thread.
@@ -653,34 +664,18 @@ private fun MediaAlbumGalleryRow(
     // Same key the IO decode below stores under, so a row that re-enters composition
     // (LazyColumn recycling) paints its decoded preview on the first frame.
     val previewPreferVideo = isVideo && resolvedUri != null
-    val initialBitmap = remember(displayUri, resolvedUri, posterUri, isVideo) {
-        displayUri?.let { uri ->
-            cachedAttachmentPreviewOrNull(uri, previewPreferVideo, maxSide = 1600)
-        } ?: posterUri?.let { localPoster ->
-            // Posters are deliberately tiny local JPEGs. Decode one synchronously on
-            // first use so a cached message row never flashes a loading placeholder.
-            decodeAndCacheAttachmentPreview(
-                context = context,
-                uri = localPoster,
-                preferVideo = false,
-                maxSide = 384,
-            )
-        }
+    val initialBitmap = remember(displayUri, posterUri, previewPreferVideo) {
+        displayUri?.let { cachedAttachmentPreviewOrNull(it, previewPreferVideo, MediaPreviewMaxSide) }
+            ?: posterUri?.let { cachedAttachmentPreviewOrNull(it, preferVideo = false, MediaPreviewMaxSide) }
     }
-    val bitmap by produceState<ImageBitmap?>(initialBitmap, displayUri, resolvedUri, isVideo) {
+    val decodedBitmap by produceState<ImageBitmap?>(initialBitmap, displayUri, previewPreferVideo) {
         value = displayUri?.let { uri ->
             withContext(Dispatchers.IO) {
-                runCatching {
-                    decodeAndCacheAttachmentPreview(
-                        context = context,
-                        uri = uri,
-                        preferVideo = isVideo && resolvedUri != null,
-                        maxSide = 1600,
-                    )
-                }.getOrNull()
+                decodeAndCacheAttachmentPreview(context, uri, previewPreferVideo, MediaPreviewMaxSide)
             }
-        }
+        } ?: initialBitmap
     }
+    val bitmap = decodedBitmap ?: initialBitmap
     val canOpen = resolvedUri != null
     val aspectRatio = remember(attachment.id, attachment.aspectRatio, bitmap, isVideo) {
         attachment.hostAspectRatioOrNull()
@@ -696,7 +691,7 @@ private fun MediaAlbumGalleryRow(
             .clip(RoundedCornerShape(6.dp))
             .background(Color.Black.copy(alpha = 0.35f))
             .clickable(enabled = canOpen && displayUri != null) {
-                resolvedUri?.let(onOpen)
+                resolvedUri?.let { onOpen(it, bitmap ?: initialBitmap) }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -767,6 +762,7 @@ private fun MediaAttachmentTile(
     val context = LocalContext.current
     var previewImageUri by remember { mutableStateOf<Uri?>(null) }
     var previewVideoUri by remember { mutableStateOf<Uri?>(null) }
+    var openedPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     var retryToken by remember(attachment.id) { mutableStateOf(0) }
     var manualDownloadRequested by remember(attachment.id) { mutableStateOf(false) }
     var isResolving by remember(attachment.id) { mutableStateOf(false) }
@@ -853,20 +849,9 @@ private fun MediaAttachmentTile(
     val displayUri = resolvedUri ?: posterUri
     // Same key the IO decode below stores under (see [MediaPreviewMaxSide]).
     val previewPreferVideo = isVideo && resolvedUri != null
-    val initialBitmap = remember(displayUri, resolvedUri, posterUri, isVideo) {
-        displayUri?.let { uri ->
-            cachedAttachmentPreviewOrNull(uri, previewPreferVideo, MediaPreviewMaxSide)
-        } ?: posterUri?.let { localPoster ->
-            // A local encrypted-message poster is bounded to a small JPEG by the host.
-            // Decoding it here gives the first Compose frame real pixels and dimensions;
-            // the larger background decode below only improves sharpness.
-            decodeAndCacheAttachmentPreview(
-                context = context,
-                uri = localPoster,
-                preferVideo = false,
-                maxSide = 320,
-            )
-        }
+    val initialBitmap = remember(displayUri, posterUri, previewPreferVideo) {
+        displayUri?.let { cachedAttachmentPreviewOrNull(it, previewPreferVideo, MediaPreviewMaxSide) }
+            ?: posterUri?.let { cachedAttachmentPreviewOrNull(it, preferVideo = false, MediaPreviewMaxSide) }
     }
     val bitmap by produceState<ImageBitmap?>(
         initialBitmap,
@@ -1021,6 +1006,7 @@ private fun MediaAttachmentTile(
                         }
                         return@clickable
                     }
+                    openedPreview = bitmap ?: initialBitmap
                     previewVideoUri = videoUri
                     return@clickable
                 }
@@ -1032,6 +1018,7 @@ private fun MediaAttachmentTile(
                     return@clickable
                 }
                 // Poster is viewable immediately, even while the full file is still arriving.
+                openedPreview = bitmap ?: initialBitmap
                 previewImageUri = openUri
             },
         contentAlignment = Alignment.Center,
@@ -1165,20 +1152,28 @@ private fun MediaAttachmentTile(
         FullScreenImagePreview(
             uri = uri,
             fileName = attachment.fileName,
-            onDismiss = { previewImageUri = null },
+            initialPreview = openedPreview,
+            onDismiss = {
+                previewImageUri = null
+                openedPreview = null
+            },
         )
     }
     previewVideoUri?.let { uri ->
         FullScreenVideoPreview(
             uri = uri,
             fallbackDurationMillis = attachment.durationMillis,
-            onDismiss = { previewVideoUri = null },
+            initialPreview = openedPreview,
+            onDismiss = {
+                previewVideoUri = null
+                openedPreview = null
+            },
         )
     }
 }
 
 
-/** Fullscreen media dialog that zooms/scales in instead of sliding up like a sheet. */
+/** Fullscreen media dialog using the native Android window transition (no extra Compose delay). */
 @Composable
 private fun ZoomDialog(
     onDismissRequest: () -> Unit,
@@ -1193,26 +1188,7 @@ private fun ZoomDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        val view = LocalView.current
-        SideEffect {
-            // Disable the platform dialog slide-up so only our zoom animation plays.
-            (view.parent as? DialogWindowProvider)?.window?.setWindowAnimations(0)
-        }
-        var visible by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { visible = true }
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(animationSpec = tween(90)) + scaleIn(
-                initialScale = 0.94f,
-                animationSpec = tween(120),
-            ),
-            exit = fadeOut(animationSpec = tween(90)) + scaleOut(
-                targetScale = 0.94f,
-                animationSpec = tween(120),
-            ),
-        ) {
-            content()
-        }
+        content()
     }
 }
 
@@ -1221,6 +1197,7 @@ private fun ZoomDialog(
 private fun FullScreenImagePreview(
     uri: Uri,
     fileName: String?,
+    initialPreview: ImageBitmap?,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -1230,8 +1207,9 @@ private fun FullScreenImagePreview(
     }
     // Reuse the sharpest preview already decoded for the message bubble (or a prior
     // fullscreen open) on the very first frame so there is never a blank flash.
-    val initialBitmap = remember(uri, cachedFull) {
+    val initialBitmap = remember(uri, cachedFull, initialPreview) {
         cachedFull
+            ?: initialPreview
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1600)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1024)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 512)
@@ -1241,6 +1219,11 @@ private fun FullScreenImagePreview(
         if (cachedFull != null) {
             value = cachedFull
             return@produceState
+        }
+        if (initialBitmap != null) {
+            // Let the dialog present the already-rendered frame before decoding a larger image.
+            withFrameNanos { }
+            withFrameNanos { }
         }
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -1325,18 +1308,14 @@ private fun FullScreenImagePreview(
 private fun FullScreenVideoPreview(
     uri: Uri,
     fallbackDurationMillis: Long?,
+    initialPreview: ImageBitmap?,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onDismiss)
-    val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(uri))
-            prepare()
-            playWhenReady = true
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
-    }
+    var player by remember(uri) { mutableStateOf<ExoPlayer?>(null) }
+    val playback = player
+    var renderedFirstFrame by remember(uri) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(true) }
     var controlsVisible by remember { mutableStateOf(true) }
     var positionMs by remember { mutableLongStateOf(0L) }
@@ -1346,8 +1325,13 @@ private fun FullScreenVideoPreview(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
 
-    DisposableEffect(player) {
+    DisposableEffect(playback) {
+        if (playback == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                renderedFirstFrame = true
+            }
+
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (!playing) controlsVisible = true
@@ -1355,7 +1339,7 @@ private fun FullScreenVideoPreview(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
-                    val readyDuration = player.duration
+                    val readyDuration = playback.duration
                     if (readyDuration > 0L) durationMs = readyDuration
                 }
                 if (playbackState == Player.STATE_ENDED) {
@@ -1364,10 +1348,11 @@ private fun FullScreenVideoPreview(
                 }
             }
         }
-        player.addListener(listener)
+        playback.addListener(listener)
+        playback.prepare()
         onDispose {
-            player.removeListener(listener)
-            player.release()
+            playback.removeListener(listener)
+            playback.release()
         }
     }
 
@@ -1378,11 +1363,12 @@ private fun FullScreenVideoPreview(
         }
     }
 
-    LaunchedEffect(player, isScrubbing, isPlaying) {
+    LaunchedEffect(playback, isScrubbing, isPlaying) {
+        if (playback == null) return@LaunchedEffect
         while (isActive) {
             if (!isScrubbing) {
-                positionMs = player.currentPosition.coerceAtLeast(0L)
-                val liveDuration = player.duration
+                positionMs = playback.currentPosition.coerceAtLeast(0L)
+                val liveDuration = playback.duration
                 if (liveDuration > 0L) durationMs = liveDuration
             }
             delay(200)
@@ -1396,6 +1382,7 @@ private fun FullScreenVideoPreview(
     }
 
     fun togglePlayback() {
+        val player = playback ?: return
         if (player.isPlaying) {
             player.pause()
         } else {
@@ -1408,6 +1395,7 @@ private fun FullScreenVideoPreview(
     }
 
     fun seekToProgress(fraction: Float) {
+        val player = playback ?: return
         if (durationMs <= 0L) return
         val target = (durationMs * fraction.coerceIn(0f, 1f)).toLong()
         player.seekTo(target)
@@ -1416,30 +1404,48 @@ private fun FullScreenVideoPreview(
 
     ZoomDialog(
         onDismissRequest = {
-            player.pause()
+            playback?.pause()
             onDismiss()
         },
     ) {
+        LaunchedEffect(uri) {
+            // Mount the native window and show the poster before creating the video surface.
+            withFrameNanos { }
+            withFrameNanos { }
+            player = ExoPlayer.Builder(context).build().apply {
+                setMediaItem(MediaItem.fromUri(uri))
+                playWhenReady = true
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black),
         ) {
-            AndroidView(
+            if (playback != null) AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        this.player = player
+                        this.player = playback
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                     }
                 },
-                update = { it.player = player },
+                update = { it.player = playback },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (!renderedFirstFrame && initialPreview != null) {
+                Image(
+                    bitmap = initialPreview,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
 
             Box(
                 modifier = Modifier
@@ -1489,7 +1495,7 @@ private fun FullScreenVideoPreview(
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable {
-                                player.pause()
+                                playback?.pause()
                                 onDismiss()
                             }
                             .semantics { contentDescription = "Back" },
@@ -1505,7 +1511,7 @@ private fun FullScreenVideoPreview(
                 }
             }
 
-            if (!isPlaying) {
+            if (playback != null && !isPlaying) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -1525,7 +1531,7 @@ private fun FullScreenVideoPreview(
                 }
             } else {
                 AnimatedVisibility(
-                    visible = controlsVisible,
+                    visible = controlsVisible && playback != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.Center),

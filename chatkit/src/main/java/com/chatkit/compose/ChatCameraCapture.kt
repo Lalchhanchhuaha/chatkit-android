@@ -574,6 +574,8 @@ private fun LiveCameraScreen(
     var currentZoom by remember { mutableFloatStateOf(1f) }
     var hasUltraWide by remember { mutableStateOf(false) }
     var boundConfig by remember { mutableStateOf<CameraBindingConfig?>(null) }
+    // True while photo + video share one bound session. Cleared if the device refuses that combination.
+    var dualCaptureSupported by remember { mutableStateOf(true) }
     val focusState = remember { FocusExposureState() }
 
     val audioPermission = rememberLauncherForActivityResult(
@@ -645,18 +647,19 @@ private fun LiveCameraScreen(
                         .build(),
                 )
 
-            if (photoMode) {
-                val image = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                    .setResolutionSelector(photoResolutionSelector)
-                    .setTargetRotation(rotation)
-                    .build()
-                imageCapture = image
-                videoCapture = null
-                groupBuilder.addUseCase(image)
-            } else {
+            fun addCaptureUseCases(builder: UseCaseGroup.Builder, withPhoto: Boolean, withVideo: Boolean) {
                 imageCapture = null
-                if (showsVideoAttachments) {
+                videoCapture = null
+                if (withPhoto) {
+                    val image = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .setResolutionSelector(photoResolutionSelector)
+                        .setTargetRotation(rotation)
+                        .build()
+                    imageCapture = image
+                    builder.addUseCase(image)
+                }
+                if (withVideo) {
                     // Prefer UHD → FHD → HD so devices that support higher
                     // resolutions capture above the previous HD-only cap.
                     val recorder = Recorder.Builder()
@@ -671,18 +674,47 @@ private fun LiveCameraScreen(
                         .setTargetRotation(rotation)
                         .build()
                     videoCapture = video
-                    groupBuilder.addUseCase(video)
-                } else {
-                    videoCapture = null
+                    builder.addUseCase(video)
                 }
             }
 
-            val bound = provider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                groupBuilder.build(),
+            // Photo and video outputs share one session, as on iOS (both stay attached),
+            // so switching modes does not tear the session down and blank the preview.
+            val dualBindRequested = showsVideoAttachments && dualCaptureSupported
+            addCaptureUseCases(
+                builder = groupBuilder,
+                withPhoto = photoMode,
+                withVideo = showsVideoAttachments && (!photoMode || dualBindRequested),
             )
-            boundConfig = config
+            val bound = try {
+                provider.bindToLifecycle(lifecycleOwner, selector, groupBuilder.build())
+            } catch (e: IllegalArgumentException) {
+                if (!dualBindRequested) throw e
+                // This device cannot stream preview + photo + video together. Bind per mode
+                // (the previous behavior) and remember that for the rest of this session.
+                Log.w(CAMERA_LOG_TAG, "Photo+Video shared bind unsupported; using per-mode binding", e)
+                dualCaptureSupported = false
+                provider.unbindAll()
+                val modeIsPhoto = viewModel.captureMode == CaptureMode.PHOTO
+                val fallbackBuilder = UseCaseGroup.Builder()
+                    .addUseCase(previewUseCase)
+                    .setViewPort(
+                        ViewPort.Builder(Rational(3, 4), rotation)
+                            .setScaleType(ViewPort.FILL_CENTER)
+                            .build(),
+                    )
+                addCaptureUseCases(
+                    builder = fallbackBuilder,
+                    withPhoto = modeIsPhoto,
+                    withVideo = showsVideoAttachments && !modeIsPhoto,
+                )
+                provider.bindToLifecycle(lifecycleOwner, selector, fallbackBuilder.build())
+            }
+            boundConfig = if (dualCaptureSupported) {
+                config
+            } else {
+                config.copy(captureMode = viewModel.captureMode)
+            }
             viewModel.markCameraAvailable()
             camera = bound
             focusState.resetFor(bound.cameraInfo)
@@ -757,9 +789,14 @@ private fun LiveCameraScreen(
     ) {
         val preview = previewView ?: return@LaunchedEffect
         val provider = cameraProvider ?: return@LaunchedEffect
+        // With photo + video bound together, a Photo/Video switch never rebinds (iOS-like, no blank frame).
         val requestedConfig = CameraBindingConfig(
             lensFacingFront = viewModel.lensFacingFront,
-            captureMode = viewModel.captureMode,
+            captureMode = if (showsVideoAttachments && dualCaptureSupported) {
+                CaptureMode.PHOTO
+            } else {
+                viewModel.captureMode
+            },
         )
         if (requestedConfig == boundConfig) {
             rebinding = false

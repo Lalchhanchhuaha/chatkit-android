@@ -16,12 +16,15 @@ internal fun buildTranscriptItems(
 ): List<TranscriptItem> {
     if (messages.isEmpty()) return emptyList()
     val items = ArrayList<TranscriptItem>(messages.size * 2)
-    var lastDayKey: String? = null
+    // Only construct a display label and key when the day actually changes.
+    val messageDay = calendar.clone() as Calendar
+    var lastDayKey: Int? = null
     for (message in messages) {
-        val dayKey = dayKey(message.timestampMillis, calendar)
+        messageDay.timeInMillis = message.timestampMillis
+        val dayKey = messageDay.get(Calendar.YEAR) * 400 + messageDay.get(Calendar.DAY_OF_YEAR)
         if (dayKey != lastDayKey) {
             items += TranscriptItem.DaySeparator(
-                id = "day-$dayKey",
+                id = "day-${dayId(messageDay)}",
                 label = daySeparatorLabel(message.timestampMillis, calendar),
             )
             lastDayKey = dayKey
@@ -51,15 +54,12 @@ internal fun daySeparatorLabel(
     }
 }
 
-private fun dayKey(timestampMillis: Long, calendar: Calendar): String {
-    val cal = calendar.clone() as Calendar
-    cal.timeInMillis = timestampMillis
-    return "%04d-%02d-%02d".format(
-        cal.get(Calendar.YEAR),
-        cal.get(Calendar.MONTH) + 1,
-        cal.get(Calendar.DAY_OF_MONTH),
+private fun dayId(calendar: Calendar): String =
+    "%04d-%02d-%02d".format(
+        calendar.get(Calendar.YEAR),
+        calendar.get(Calendar.MONTH) + 1,
+        calendar.get(Calendar.DAY_OF_MONTH),
     )
-}
 
 private fun isSameDay(a: Calendar, b: Calendar): Boolean =
     a.get(Calendar.YEAR) == b.get(Calendar.YEAR) &&

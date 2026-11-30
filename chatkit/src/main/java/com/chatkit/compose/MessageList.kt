@@ -271,7 +271,9 @@ internal fun MessageList(
             // Establish the iOS-style initial position without an animation. A
             // newly opened chat should render its newest messages immediately,
             // even when this ChatView instance was previously showing history.
-            listState.scrollToItem(0)
+            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                listState.scrollToItem(0)
+            }
             onUnreadIncomingCountChanged(0)
             onNewestVisibilityChanged(true)
             trackedLastId = lastId
