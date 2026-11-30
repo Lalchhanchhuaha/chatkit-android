@@ -6,7 +6,12 @@ import android.util.LruCache
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -82,6 +87,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -254,6 +260,7 @@ internal fun DefaultAttachment(
         else -> DocumentAttachmentRow(
             attachment = attachment,
             theme = theme,
+            isIncoming = isIncoming,
             attachmentResolver = attachmentResolver,
             onCancelUpload = onCancelUpload,
             onCancelDownload = onCancelDownload,
@@ -346,6 +353,7 @@ internal fun MessageAttachmentsContent(
                 DocumentAttachmentRow(
                     attachment = attachment,
                     theme = theme,
+                    isIncoming = message.isIncoming,
                     attachmentResolver = attachmentResolver,
                     onCancelUpload = onCancelUpload,
                     onCancelDownload = onCancelDownload,
@@ -1194,13 +1202,13 @@ private fun ZoomDialog(
         LaunchedEffect(Unit) { visible = true }
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(animationSpec = tween(160)) + scaleIn(
-                initialScale = 0.82f,
-                animationSpec = tween(220),
+            enter = fadeIn(animationSpec = tween(90)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = tween(120),
             ),
-            exit = fadeOut(animationSpec = tween(140)) + scaleOut(
-                targetScale = 0.88f,
-                animationSpec = tween(180),
+            exit = fadeOut(animationSpec = tween(90)) + scaleOut(
+                targetScale = 0.94f,
+                animationSpec = tween(120),
             ),
         ) {
             content()
@@ -1217,15 +1225,23 @@ private fun FullScreenImagePreview(
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onDismiss)
-    // Reuse the preview decoded for the message bubble on the very first frame.
-    // A sharper decode can replace it afterward without showing a spinner or
-    // changing the fitted geometry when the viewer opens.
-    val initialBitmap = remember(uri) {
-        cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1024)
+    val cachedFull = remember(uri) {
+        cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 2048)
+    }
+    // Reuse the sharpest preview already decoded for the message bubble (or a prior
+    // fullscreen open) on the very first frame so there is never a blank flash.
+    val initialBitmap = remember(uri, cachedFull) {
+        cachedFull
+            ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1600)
+            ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1024)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 512)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 320)
     }
-    val bitmap by produceState<ImageBitmap?>(initialBitmap, uri) {
+    val bitmap by produceState<ImageBitmap?>(initialBitmap, uri, cachedFull) {
+        if (cachedFull != null) {
+            value = cachedFull
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             runCatching {
                 decodeAndCacheAttachmentPreview(
@@ -1733,14 +1749,28 @@ internal fun VoiceMessageRow(
         isActive -> audioPlayer.durationMillis
         else -> knownDuration
     }
-    // iOS uses the accent control on incoming bubbles and reverses it on outgoing ones.
-    val playFill = if (isIncoming) theme.accentColor else theme.accentContentColor.copy(alpha = 0.92f)
-    val playIcon = if (isIncoming) theme.accentContentColor else theme.accentColor
-    val waveActive = if (isIncoming) theme.accentColor else theme.accentContentColor
-    val waveInactive = if (isIncoming) {
-        theme.incomingTimestampColor.copy(alpha = 0.35f)
-    } else {
-        theme.outgoingTimestampColor.copy(alpha = 0.45f)
+    // Match iOS VoiceMessageRow: soft light sent bubbles (#FFEBED) need dark/accent chrome;
+    // solid coral sent bubbles (#DB3D4F) need light chrome.
+    val outgoingBubbleIsLight = theme.outgoingBubbleColor.luminance() > 0.5f
+    val playFill = when {
+        isIncoming -> theme.accentColor
+        outgoingBubbleIsLight -> theme.accentColor
+        else -> theme.accentContentColor.copy(alpha = 0.92f)
+    }
+    val playIcon = when {
+        isIncoming -> theme.accentContentColor
+        outgoingBubbleIsLight -> theme.accentContentColor
+        else -> theme.accentColor
+    }
+    val waveActive = when {
+        isIncoming -> theme.accentColor
+        outgoingBubbleIsLight -> theme.accentColor
+        else -> theme.accentContentColor
+    }
+    val waveInactive = when {
+        isIncoming -> theme.incomingTimestampColor.copy(alpha = 0.35f)
+        outgoingBubbleIsLight -> theme.outgoingTextColor.copy(alpha = 0.28f)
+        else -> theme.outgoingTimestampColor.copy(alpha = 0.45f)
     }
     val timestampColor = if (isIncoming) theme.incomingTimestampColor else theme.outgoingTimestampColor
     val displayTransfer = when {
@@ -1848,6 +1878,12 @@ internal fun VoiceMessageRow(
                             color = playIcon,
                             modifier = Modifier.size(32.dp),
                         )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Cancel download",
+                            tint = playIcon,
+                            modifier = Modifier.size(11.dp),
+                        )
                     } else {
                         Icon(
                             imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -1921,6 +1957,7 @@ private fun AudioWaveform(
 private fun DocumentAttachmentRow(
     attachment: ChatAttachment,
     theme: ChatTheme,
+    isIncoming: Boolean,
     attachmentResolver: AttachmentResolver,
     onCancelUpload: (ChatAttachment) -> Unit,
     onCancelDownload: (ChatAttachment) -> Unit = {},
@@ -1939,12 +1976,24 @@ private fun DocumentAttachmentRow(
             TransferState.DownloadFailed
         else -> attachment.transferState
     }
+    val outgoingBubbleIsLight = theme.outgoingBubbleColor.luminance() > 0.5f
+    val rowBackground = when {
+        isIncoming -> theme.thumbnailPlaceholderBackgroundColor
+        outgoingBubbleIsLight -> Color.Black.copy(alpha = 0.05f)
+        else -> Color.White.copy(alpha = 0.14f)
+    }
+    val iconTint = when {
+        isIncoming -> theme.accentColor
+        outgoingBubbleIsLight -> theme.accentColor
+        else -> theme.accentContentColor
+    }
+    val titleColor = if (isIncoming) theme.incomingTextColor else theme.outgoingTextColor
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(theme.thumbnailPlaceholderBackgroundColor),
+            .background(rowBackground),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -1956,7 +2005,7 @@ private fun DocumentAttachmentRow(
             Icon(
                 imageVector = Icons.Default.InsertDriveFile,
                 contentDescription = null,
-                tint = theme.accentColor,
+                tint = iconTint,
                 modifier = Modifier.size(24.dp),
             )
             Text(
@@ -1966,7 +2015,7 @@ private fun DocumentAttachmentRow(
                     .weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = theme.incomingTextColor,
+                color = titleColor,
                 fontSize = 14.sp,
             )
         }
@@ -2052,18 +2101,33 @@ private fun AttachmentTransferRing(
     modifier: Modifier = Modifier,
     strokeWidth: Dp = 3.dp,
 ) {
+    val indeterminate = progress <= 0.04f
     val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0.04f, 1f),
+        targetValue = if (indeterminate) 0.28f else progress.coerceIn(0.04f, 1f),
         animationSpec = tween(250),
         label = "attachment-transfer-ring",
     )
+    val spinRotation = if (indeterminate) {
+        val transition = rememberInfiniteTransition(label = "attachment-transfer-spin")
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 950, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "attachment-transfer-angle",
+        ).value
+    } else {
+        0f
+    }
     Canvas(modifier = modifier) {
         val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
         val inset = 5.dp.toPx()
         val diameter = (size.minDimension - inset * 2f).coerceAtLeast(1f)
         drawArc(
             color = color,
-            startAngle = -90f,
+            startAngle = -90f + spinRotation,
             sweepAngle = 360f * animatedProgress,
             useCenter = false,
             topLeft = Offset((size.width - diameter) / 2f, (size.height - diameter) / 2f),

@@ -891,7 +891,7 @@ internal fun MessageBubble(
             SwipeReplyAffordance(
                 progress = swipeProgress,
                 pullPx = swipeOffset,
-                arrowColor = theme.outgoingBubbleColor,
+                arrowColor = theme.accentColor,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 14.dp),

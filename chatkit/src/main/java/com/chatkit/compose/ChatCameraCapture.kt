@@ -9,6 +9,8 @@ import android.net.Uri
 import android.provider.Settings
 import android.graphics.Rect as AndroidRect
 import android.util.Rational
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.ViewGroup
@@ -18,6 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
@@ -40,6 +43,12 @@ import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -79,6 +88,7 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -106,6 +116,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.composed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -153,7 +166,10 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Full-screen chat camera: live capture with CameraX, then inline review with caption/send.
@@ -381,6 +397,153 @@ private data class CameraBindingConfig(
     val captureMode: CaptureMode,
 )
 
+// iOS CameraCapturePicker focus chrome: focusColor / focusLockColor (systemYellow).
+private val FocusYellow = Color(0xFFFFDA03)
+private val FocusLockYellow = Color(0xFFFFCC00)
+
+/**
+ * iOS CameraCapturePicker parity: focus box, EV sun track, and AE/AF lock state
+ * for the live viewfinder. EV is clamped to ±2 EV like `exposureDragBiasLimit`.
+ */
+private class FocusExposureState {
+    var visible by mutableStateOf(false)
+    var locked by mutableStateOf(false)
+    var adjusting by mutableStateOf(false)
+    var hideToken by mutableIntStateOf(0)
+    var pointX by mutableFloatStateOf(0f)
+    var pointY by mutableFloatStateOf(0f)
+    var exposureSupported by mutableStateOf(false)
+    var ev by mutableFloatStateOf(0f)
+    var minEv by mutableFloatStateOf(0f)
+    var maxEv by mutableFloatStateOf(0f)
+    var evPerStep by mutableFloatStateOf(1f)
+    var minIndex = 0
+    var maxIndex = 0
+    var index = 0
+
+    fun show(x: Float, y: Float) {
+        pointX = x
+        pointY = y
+        visible = true
+        hideToken++
+    }
+
+    fun resetFor(info: CameraInfo) {
+        visible = false
+        locked = false
+        adjusting = false
+        ev = 0f
+        index = 0
+        val exposure = info.exposureState
+        val stepRational = exposure.exposureCompensationStep
+        val step = stepRational.numerator.toFloat() / stepRational.denominator.toFloat()
+        if (!exposure.isExposureCompensationSupported || step <= 0f) {
+            exposureSupported = false
+            return
+        }
+        val range = exposure.exposureCompensationRange
+        val limit = floor(2f / step).toInt()
+        minIndex = maxOf(range.lower, -limit)
+        maxIndex = minOf(range.upper, limit)
+        evPerStep = step
+        minEv = minIndex * step
+        maxEv = maxIndex * step
+        exposureSupported = maxIndex > minIndex
+    }
+}
+
+private fun Camera.applyExposure(state: FocusExposureState) {
+    val target = (state.ev / state.evPerStep).roundToInt().coerceIn(state.minIndex, state.maxIndex)
+    if (target == state.index) return
+    state.index = target
+    runCatching { cameraControl.setExposureCompensationIndex(target) }
+}
+
+@Composable
+private fun FocusExposureChrome(state: FocusExposureState) {
+    val density = LocalDensity.current
+    AnimatedVisibility(
+        visible = state.visible,
+        modifier = Modifier.fillMaxSize(),
+        enter = fadeIn(animationSpec = tween(180)),
+        exit = fadeOut(animationSpec = tween(280)),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val tint = if (state.locked) FocusLockYellow else FocusYellow
+            val x = with(density) { state.pointX.toDp() }
+            val y = with(density) { state.pointY.toDp() }
+            val boxSize = 72.dp
+            val half = boxSize / 2
+            Box(
+                Modifier
+                    .offset(x - half, y - half)
+                    .size(boxSize)
+                    .border(1.5.dp, tint),
+            ) {
+                if (state.locked) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Focus and exposure locked",
+                        tint = tint,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 4.dp, bottom = 4.dp)
+                            .size(12.dp),
+                    )
+                }
+            }
+            if (state.exposureSupported) {
+                val trackHeight = 120.dp
+                val trackWidth = 1.5.dp
+                val sunSide = 22.dp
+                val gap = 10.dp
+                // Track sits right of the box, flipping left near the trailing edge (iOS).
+                val placeOnRight = x < maxWidth - 56.dp
+                val trackX = if (placeOnRight) {
+                    x + half + gap + trackWidth / 2
+                } else {
+                    x - half - gap - trackWidth / 2
+                }
+                val span = (state.maxEv - state.minEv).coerceAtLeast(0.0001f)
+                val normalized = ((state.ev - state.minEv) / span).coerceIn(0f, 1f)
+                val trackBottom = y + trackHeight / 2
+                val sunCenterY = trackBottom - trackHeight * normalized
+                Box(
+                    Modifier
+                        .offset(trackX - trackWidth / 2, y - trackHeight / 2)
+                        .size(trackWidth, trackHeight)
+                        .background(tint.copy(alpha = 0.85f)),
+                )
+                Canvas(
+                    Modifier
+                        .offset(trackX - sunSide / 2, sunCenterY - sunSide / 2)
+                        .size(sunSide),
+                ) {
+                    drawSunGlyph(tint)
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawSunGlyph(color: Color) {
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val side = size.minDimension
+    drawCircle(color = color, radius = side * 0.2f, center = center)
+    for (i in 0 until 8) {
+        val angle = Math.toRadians(i * 45.0)
+        val dx = cos(angle).toFloat()
+        val dy = sin(angle).toFloat()
+        drawLine(
+            color = color,
+            start = Offset(center.x + dx * side * 0.32f, center.y + dy * side * 0.32f),
+            end = Offset(center.x + dx * side * 0.46f, center.y + dy * side * 0.46f),
+            strokeWidth = side * 0.08f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
 @Composable
 private fun LiveCameraScreen(
     theme: ChatTheme,
@@ -408,6 +571,7 @@ private fun LiveCameraScreen(
     var currentZoom by remember { mutableFloatStateOf(1f) }
     var hasUltraWide by remember { mutableStateOf(false) }
     var boundConfig by remember { mutableStateOf<CameraBindingConfig?>(null) }
+    val focusState = remember { FocusExposureState() }
 
     val audioPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -518,6 +682,7 @@ private fun LiveCameraScreen(
             boundConfig = config
             viewModel.markCameraAvailable()
             camera = bound
+            focusState.resetFor(bound.cameraInfo)
             // Let CameraX own AF/AE. Camera2 CaptureRequest overrides for continuous
             // AF blocked tap-to-focus and underexposed the preview on several OEMs.
             runCatching { bound.cameraControl.cancelFocusAndMetering() }
@@ -603,6 +768,14 @@ private fun LiveCameraScreen(
             runCatching { cameraProvider?.unbindAll() }
             cameraProvider = null
             cameraExecutor.shutdown()
+        }
+    }
+
+    // iOS hides focus chrome ~2.2s after the last interaction, but keeps it while locked or adjusting EV.
+    LaunchedEffect(focusState.hideToken, focusState.visible, focusState.locked, focusState.adjusting) {
+        if (focusState.visible && !focusState.locked && !focusState.adjusting) {
+            delay(2_200)
+            focusState.visible = false
         }
     }
 
@@ -695,26 +868,91 @@ private fun LiveCameraScreen(
                                 }
                             },
                         )
+                        val preview = this
+                        val exposureTravelPx = 320f * ctx.resources.displayMetrics.density
+
+                        fun meter(cam: Camera, x: Float, y: Float, lock: Boolean) {
+                            val point = preview.meteringPointFactory.createPoint(x, y)
+                            val builder = FocusMeteringAction.Builder(
+                                point,
+                                FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                            )
+                            if (lock) {
+                                // Long press: hold AF/AE at this point until the next tap (iOS AE/AF lock).
+                                builder.disableAutoCancel()
+                            } else {
+                                // Tap: focus and meter, then return to continuous tracking after a dwell.
+                                builder.setAutoCancelDuration(3, TimeUnit.SECONDS)
+                            }
+                            runCatching {
+                                cam.cameraControl.cancelFocusAndMetering()
+                                cam.cameraControl.startFocusAndMetering(builder.build())
+                            }
+                        }
+
+                        // iOS cameraTapped: a tap unlocks, focuses, and resets EV to 0.
+                        fun tapFocus(cam: Camera, x: Float, y: Float) {
+                            meter(cam, x, y, lock = false)
+                            focusState.locked = false
+                            focusState.ev = 0f
+                            cam.applyExposure(focusState)
+                            focusState.show(x, y)
+                        }
+
+                        val gestureDetector = GestureDetector(
+                            ctx,
+                            object : GestureDetector.SimpleOnGestureListener() {
+                                override fun onDown(e: MotionEvent): Boolean = true
+
+                                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                                    val cam = camera ?: return false
+                                    tapFocus(cam, e.x, e.y)
+                                    return true
+                                }
+
+                                // iOS cameraFocusLongPressed (0.45s): lock AF/AE and keep the chrome up.
+                                override fun onLongPress(e: MotionEvent) {
+                                    val cam = camera ?: return
+                                    meter(cam, e.x, e.y, lock = true)
+                                    focusState.locked = true
+                                    preview.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    focusState.show(e.x, e.y)
+                                }
+
+                                // iOS exposurePanned: vertical drag adjusts EV; finger up = brighter.
+                                override fun onScroll(
+                                    e1: MotionEvent?,
+                                    e2: MotionEvent,
+                                    distanceX: Float,
+                                    distanceY: Float,
+                                ): Boolean {
+                                    val cam = camera ?: return false
+                                    if (!focusState.exposureSupported) return false
+                                    if (abs(distanceY) < abs(distanceX)) return false
+                                    // Dragging on a blank viewfinder focuses at the touch first, then adjusts EV.
+                                    if (!focusState.visible && e1 != null) tapFocus(cam, e1.x, e1.y)
+                                    focusState.adjusting = true
+                                    val span = focusState.maxEv - focusState.minEv
+                                    // ~320dp of finger travel sweeps the full (±2 EV) span.
+                                    val delta = distanceY / exposureTravelPx * span
+                                    focusState.ev = (focusState.ev + delta)
+                                        .coerceIn(focusState.minEv, focusState.maxEv)
+                                    cam.applyExposure(focusState)
+                                    return true
+                                }
+                            },
+                        )
+
                         setOnTouchListener { v, event ->
                             scaleDetector.onTouchEvent(event)
-                            if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress) {
-                                val cam = camera ?: return@setOnTouchListener false
-                                val factory = meteringPointFactory
-                                val point = factory.createPoint(event.x, event.y)
-                                // Native Camera: tap focuses and meters exposure at that point.
-                                // Auto-cancel returns to continuous tracking after a short dwell.
-                                val action = FocusMeteringAction.Builder(
-                                    point,
-                                    FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
-                                )
-                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                                    .build()
-                                runCatching {
-                                    cam.cameraControl.cancelFocusAndMetering()
-                                    cam.cameraControl.startFocusAndMetering(action)
-                                }
-                                v.performClick()
+                            // Pinch zoom owns the gesture; drop any pending tap, long press, or drag.
+                            if (scaleDetector.isInProgress) return@setOnTouchListener true
+                            gestureDetector.onTouchEvent(event)
+                            if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
+                                focusState.adjusting = false
+                                focusState.hideToken++
                             }
+                            if (event.action == MotionEvent.ACTION_UP) v.performClick()
                             true
                         }
                         previewView = this
@@ -724,6 +962,7 @@ private fun LiveCameraScreen(
                     .fillMaxSize()
                     .semantics { contentDescription = "Camera viewfinder" },
             )
+            FocusExposureChrome(state = focusState)
         }
 
         Box(
@@ -761,46 +1000,33 @@ private fun LiveCameraScreen(
         }
 
         if (showsVideoAttachments) {
-            Row(
+            CameraModeSegmentedControl(
+                selectedMode = viewModel.captureMode,
+                enabled = !viewModel.isRecording && !rebinding,
+                onSelectPhoto = {
+                    if (viewModel.captureMode != CaptureMode.PHOTO) {
+                        rebinding = true
+                        viewModel.updateCaptureMode(CaptureMode.PHOTO)
+                    }
+                },
+                onSelectVideo = {
+                    if (ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (viewModel.captureMode != CaptureMode.VIDEO) {
+                        rebinding = true
+                        viewModel.updateCaptureMode(CaptureMode.VIDEO)
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ModeChip(
-                    label = "Photo",
-                    selected = viewModel.captureMode == CaptureMode.PHOTO,
-                    enabled = !viewModel.isRecording && !rebinding,
-                    onClick = {
-                        if (viewModel.captureMode != CaptureMode.PHOTO) {
-                            rebinding = true
-                            viewModel.updateCaptureMode(CaptureMode.PHOTO)
-                        }
-                    },
-                )
-                ModeChip(
-                    label = "Video",
-                    selected = viewModel.captureMode == CaptureMode.VIDEO,
-                    enabled = !viewModel.isRecording && !rebinding,
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                        if (viewModel.captureMode != CaptureMode.VIDEO) {
-                            rebinding = true
-                            viewModel.updateCaptureMode(CaptureMode.VIDEO)
-                        }
-                    },
-                )
-            }
+                    .padding(bottom = 8.dp),
+            )
         }
 
         Box(
@@ -1723,24 +1949,87 @@ private fun LensChip(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+/**
+ * iOS CameraCapturePicker `UISegmentedControl(items: ["Photo", "Video"])` parity:
+ * 220×34dp segmented track with a sliding white selection pill.
+ */
 @Composable
-private fun ModeChip(
-    label: String,
-    selected: Boolean,
+private fun CameraModeSegmentedControl(
+    selectedMode: CaptureMode,
     enabled: Boolean,
-    onClick: () -> Unit,
+    onSelectPhoto: () -> Unit,
+    onSelectVideo: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Text(
-        text = label,
-        color = if (selected) Color.Black else Color.White,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Color.White else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+    val trackWidth = 220.dp
+    val trackHeight = 34.dp
+    val inset = 2.dp
+    val segmentWidth = (trackWidth - inset * 2) / 2
+    val thumbOffset by animateDpAsState(
+        targetValue = if (selectedMode == CaptureMode.VIDEO) segmentWidth else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "cameraModeThumb",
     )
+
+    Box(
+        modifier = modifier
+            .width(trackWidth)
+            .height(trackHeight)
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
+            .padding(inset)
+            .alpha(if (enabled) 1f else 0.5f),
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.White),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = enabled, onClick = onSelectPhoto),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Photo",
+                    color = if (selectedMode == CaptureMode.PHOTO) {
+                        Color.Black
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = enabled, onClick = onSelectVideo),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Video",
+                    color = if (selectedMode == CaptureMode.VIDEO) {
+                        Color.Black
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+            }
+        }
+    }
 }
 
 @Composable
