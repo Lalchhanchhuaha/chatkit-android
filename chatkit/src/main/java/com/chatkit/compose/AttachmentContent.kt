@@ -119,7 +119,17 @@ private val SinglePortraitMediaMaximumHeight = 340.dp
 private val MediaGridSpacing = 4.dp
 private const val WaveformBarCount = AudioWaveformSampler.DefaultBarCount
 private val WaveformBarSpacing = 1.5.dp
-private const val AttachmentPreviewCacheKilobytes = 24 * 1024
+/** Longest edge of the bubble preview kept in [AttachmentPreviewCache] for a media row. */
+private const val MediaPreviewMaxSide = 1024
+
+/**
+ * Sized from the app heap (about 1/8, clamped to 24–96 MB) so scrolling back through a
+ * photo-heavy thread keeps several decoded previews warm instead of re-decoding them.
+ */
+private val AttachmentPreviewCacheKilobytes: Int =
+    (Runtime.getRuntime().maxMemory() / 8L / 1024L)
+        .coerceIn(24L * 1024L, 96L * 1024L)
+        .toInt()
 private val AttachmentPreviewCache = object : LruCache<String, ImageBitmap>(
     AttachmentPreviewCacheKilobytes,
 ) {
@@ -620,34 +630,33 @@ private fun MediaAlbumGalleryRow(
     onOpen: (Uri) -> Unit,
 ) {
     val context = LocalContext.current
+    // Host resolvers may do blocking file or crypto work, so keep them off the main thread.
     val resolvedUri by produceState<Uri?>(attachment.localUri, attachment.id, automaticallyLoadsImages) {
-        value = attachment.localUri
-            ?: runCatching { attachmentResolver.resolveContent(attachment) }.getOrNull()
+        value = attachment.localUri ?: withContext(Dispatchers.IO) {
+            runCatching { attachmentResolver.resolveContent(attachment) }.getOrNull()
+        }
     }
     val posterUri by produceState<Uri?>(attachment.posterUri, attachment.id) {
-        value = attachment.posterUri
-            ?: runCatching { attachmentResolver.resolvePoster(attachment) }.getOrNull()
+        value = attachment.posterUri ?: withContext(Dispatchers.IO) {
+            runCatching { attachmentResolver.resolvePoster(attachment) }.getOrNull()
+        }
     }
     val displayUri = resolvedUri ?: posterUri
+    // Same key the IO decode below stores under, so a row that re-enters composition
+    // (LazyColumn recycling) paints its decoded preview on the first frame.
+    val previewPreferVideo = isVideo && resolvedUri != null
     val initialBitmap = remember(displayUri, resolvedUri, posterUri, isVideo) {
-        val initialUri = posterUri ?: displayUri
-        initialUri?.let { uri ->
-            cachedAttachmentPreviewOrNull(
-                uri = uri,
-                preferVideo = isVideo && posterUri == null && resolvedUri != null,
-                // Decode only what the gallery tile can display on the first frame.
-                // The sharper 1600px preview is produced below on Dispatchers.IO.
-                maxSide = if (posterUri != null) 384 else 640,
-            ) ?: posterUri?.let { localPoster ->
-                // Posters are deliberately tiny local JPEGs. Decode one synchronously on
-                // first use so a cached message row never flashes a loading placeholder.
-                decodeAndCacheAttachmentPreview(
-                    context = context,
-                    uri = localPoster,
-                    preferVideo = false,
-                    maxSide = 384,
-                )
-            }
+        displayUri?.let { uri ->
+            cachedAttachmentPreviewOrNull(uri, previewPreferVideo, maxSide = 1600)
+        } ?: posterUri?.let { localPoster ->
+            // Posters are deliberately tiny local JPEGs. Decode one synchronously on
+            // first use so a cached message row never flashes a loading placeholder.
+            decodeAndCacheAttachmentPreview(
+                context = context,
+                uri = localPoster,
+                preferVideo = false,
+                maxSide = 384,
+            )
         }
     }
     val bitmap by produceState<ImageBitmap?>(initialBitmap, displayUri, resolvedUri, isVideo) {
@@ -799,9 +808,9 @@ private fun MediaAttachmentTile(
             value = local
             return@produceState
         }
-        val available = runCatching {
-            attachmentResolver.isAvailableLocally(attachment)
-        }.getOrDefault(false)
+        val available = withContext(Dispatchers.IO) {
+            runCatching { attachmentResolver.isAvailableLocally(attachment) }.getOrDefault(false)
+        }
         hasLocalContent = available
         if (!automaticallyLoadsImages && !available && !manualDownloadRequested) {
             isResolving = false
@@ -810,11 +819,13 @@ private fun MediaAttachmentTile(
         }
         isResolving = true
         resolveProgress = 0f
-        val result = runCatching {
-            attachmentResolver.resolveContent(attachment) { progress ->
-                resolveProgress = progress.coerceIn(0f, 1f)
-            }
-        }.getOrNull()
+        val result = withContext(Dispatchers.IO) {
+            runCatching {
+                attachmentResolver.resolveContent(attachment) { progress ->
+                    resolveProgress = progress.coerceIn(0f, 1f)
+                }
+            }.getOrNull()
+        }
         isResolving = false
         hasLocalContent = result != null
         resolveExhausted = result == null
@@ -824,33 +835,29 @@ private fun MediaAttachmentTile(
     // resolver when the attachment didn't ship one.
     val hostPosterUri = attachment.posterUri
     val resolvedPosterUri by produceState<Uri?>(hostPosterUri, attachment.id, retryToken) {
-        value = hostPosterUri
-            ?: runCatching { attachmentResolver.resolvePoster(attachment) }.getOrNull()
+        value = hostPosterUri ?: withContext(Dispatchers.IO) {
+            runCatching { attachmentResolver.resolvePoster(attachment) }.getOrNull()
+        }
     }
     val posterUri = hostPosterUri ?: resolvedPosterUri
     // Prefer full media when present; fall back to poster so the bubble is never blank
     // while the host is still downloading/decrypting the full file.
     val displayUri = resolvedUri ?: posterUri
+    // Same key the IO decode below stores under (see [MediaPreviewMaxSide]).
+    val previewPreferVideo = isVideo && resolvedUri != null
     val initialBitmap = remember(displayUri, resolvedUri, posterUri, isVideo) {
-        val initialUri = posterUri ?: displayUri
-        initialUri?.let { uri ->
-            cachedAttachmentPreviewOrNull(
-                uri = uri,
-                preferVideo = isVideo && posterUri == null && resolvedUri != null,
-                // Avoid decoding a full 1024px bitmap on the composition thread.
-                // A small local preview removes the placeholder; IO replaces it below.
-                maxSide = if (posterUri != null) 320 else 512,
-            ) ?: posterUri?.let { localPoster ->
-                // A local encrypted-message poster is bounded to a small JPEG by the host.
-                // Decoding it here gives the first Compose frame real pixels and dimensions;
-                // the larger background decode below only improves sharpness.
-                decodeAndCacheAttachmentPreview(
-                    context = context,
-                    uri = localPoster,
-                    preferVideo = false,
-                    maxSide = 320,
-                )
-            }
+        displayUri?.let { uri ->
+            cachedAttachmentPreviewOrNull(uri, previewPreferVideo, MediaPreviewMaxSide)
+        } ?: posterUri?.let { localPoster ->
+            // A local encrypted-message poster is bounded to a small JPEG by the host.
+            // Decoding it here gives the first Compose frame real pixels and dimensions;
+            // the larger background decode below only improves sharpness.
+            decodeAndCacheAttachmentPreview(
+                context = context,
+                uri = localPoster,
+                preferVideo = false,
+                maxSide = 320,
+            )
         }
     }
     val bitmap by produceState<ImageBitmap?>(
@@ -860,7 +867,17 @@ private fun MediaAttachmentTile(
         posterUri,
         isVideo,
     ) {
-        value = if (displayUri != null || (isVideo && resolvedUri != null) || posterUri != null) {
+        val storedUri = displayUri
+        // Re-entered rows (LazyColumn recycling) reuse the decoded preview instead of
+        // decoding the same file again.
+        val cached = storedUri?.let {
+            cachedAttachmentPreviewOrNull(it, previewPreferVideo, MediaPreviewMaxSide)
+        }
+        if (cached != null) {
+            value = cached
+            return@produceState
+        }
+        value = if (storedUri != null) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     val decoded = if (isVideo) {
