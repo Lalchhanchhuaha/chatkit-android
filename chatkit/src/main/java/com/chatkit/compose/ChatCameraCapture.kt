@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.graphics.Rect as AndroidRect
+import android.util.Log
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
@@ -397,6 +398,8 @@ private data class CameraBindingConfig(
     val captureMode: CaptureMode,
 )
 
+private const val CAMERA_LOG_TAG = "ChatKitCamera"
+
 // iOS CameraCapturePicker focus chrome: focusColor / focusLockColor (systemYellow).
 private val FocusYellow = Color(0xFFFFDA03)
 private val FocusLockYellow = Color(0xFFFFCC00)
@@ -704,7 +707,13 @@ private fun LiveCameraScreen(
             if (viewModel.flashEnabled && torchSupported && config.captureMode == CaptureMode.PHOTO) {
                 // Photo flash is applied per capture; torch used for video.
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // Without this log, a failed Photo/Video switch silently reverts to the old mode.
+            Log.e(
+                CAMERA_LOG_TAG,
+                "Camera bind failed (mode=${config.captureMode}, front=${config.lensFacingFront})",
+                e,
+            )
             camera = null
             imageCapture = null
             videoCapture = null
