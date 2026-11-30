@@ -1202,13 +1202,13 @@ private fun ZoomDialog(
         LaunchedEffect(Unit) { visible = true }
         AnimatedVisibility(
             visible = visible,
-            enter = fadeIn(animationSpec = tween(160)) + scaleIn(
-                initialScale = 0.82f,
-                animationSpec = tween(220),
+            enter = fadeIn(animationSpec = tween(90)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = tween(120),
             ),
-            exit = fadeOut(animationSpec = tween(140)) + scaleOut(
-                targetScale = 0.88f,
-                animationSpec = tween(180),
+            exit = fadeOut(animationSpec = tween(90)) + scaleOut(
+                targetScale = 0.94f,
+                animationSpec = tween(120),
             ),
         ) {
             content()
@@ -1225,15 +1225,23 @@ private fun FullScreenImagePreview(
 ) {
     val context = LocalContext.current
     BackHandler(onBack = onDismiss)
-    // Reuse the preview decoded for the message bubble on the very first frame.
-    // A sharper decode can replace it afterward without showing a spinner or
-    // changing the fitted geometry when the viewer opens.
-    val initialBitmap = remember(uri) {
-        cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1024)
+    val cachedFull = remember(uri) {
+        cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 2048)
+    }
+    // Reuse the sharpest preview already decoded for the message bubble (or a prior
+    // fullscreen open) on the very first frame so there is never a blank flash.
+    val initialBitmap = remember(uri, cachedFull) {
+        cachedFull
+            ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1600)
+            ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 1024)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 512)
             ?: cachedAttachmentPreviewOrNull(uri, preferVideo = false, maxSide = 320)
     }
-    val bitmap by produceState<ImageBitmap?>(initialBitmap, uri) {
+    val bitmap by produceState<ImageBitmap?>(initialBitmap, uri, cachedFull) {
+        if (cachedFull != null) {
+            value = cachedFull
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             runCatching {
                 decodeAndCacheAttachmentPreview(
