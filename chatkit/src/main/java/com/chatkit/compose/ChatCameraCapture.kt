@@ -44,6 +44,7 @@ import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Image
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -999,46 +1000,33 @@ private fun LiveCameraScreen(
         }
 
         if (showsVideoAttachments) {
-            Row(
+            CameraModeSegmentedControl(
+                selectedMode = viewModel.captureMode,
+                enabled = !viewModel.isRecording && !rebinding,
+                onSelectPhoto = {
+                    if (viewModel.captureMode != CaptureMode.PHOTO) {
+                        rebinding = true
+                        viewModel.updateCaptureMode(CaptureMode.PHOTO)
+                    }
+                },
+                onSelectVideo = {
+                    if (ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                    if (viewModel.captureMode != CaptureMode.VIDEO) {
+                        rebinding = true
+                        viewModel.updateCaptureMode(CaptureMode.VIDEO)
+                    }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                ModeChip(
-                    label = "Photo",
-                    selected = viewModel.captureMode == CaptureMode.PHOTO,
-                    enabled = !viewModel.isRecording && !rebinding,
-                    onClick = {
-                        if (viewModel.captureMode != CaptureMode.PHOTO) {
-                            rebinding = true
-                            viewModel.updateCaptureMode(CaptureMode.PHOTO)
-                        }
-                    },
-                )
-                ModeChip(
-                    label = "Video",
-                    selected = viewModel.captureMode == CaptureMode.VIDEO,
-                    enabled = !viewModel.isRecording && !rebinding,
-                    onClick = {
-                        if (ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) != PackageManager.PERMISSION_GRANTED
-                        ) {
-                            audioPermission.launch(Manifest.permission.RECORD_AUDIO)
-                        }
-                        if (viewModel.captureMode != CaptureMode.VIDEO) {
-                            rebinding = true
-                            viewModel.updateCaptureMode(CaptureMode.VIDEO)
-                        }
-                    },
-                )
-            }
+                    .padding(bottom = 8.dp),
+            )
         }
 
         Box(
@@ -1961,24 +1949,87 @@ private fun LensChip(label: String, selected: Boolean, onClick: () -> Unit) {
     )
 }
 
+/**
+ * iOS CameraCapturePicker `UISegmentedControl(items: ["Photo", "Video"])` parity:
+ * 220×34dp segmented track with a sliding white selection pill.
+ */
 @Composable
-private fun ModeChip(
-    label: String,
-    selected: Boolean,
+private fun CameraModeSegmentedControl(
+    selectedMode: CaptureMode,
     enabled: Boolean,
-    onClick: () -> Unit,
+    onSelectPhoto: () -> Unit,
+    onSelectVideo: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Text(
-        text = label,
-        color = if (selected) Color.Black else Color.White,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 13.sp,
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) Color.White else Color.Transparent)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+    val trackWidth = 220.dp
+    val trackHeight = 34.dp
+    val inset = 2.dp
+    val segmentWidth = (trackWidth - inset * 2) / 2
+    val thumbOffset by animateDpAsState(
+        targetValue = if (selectedMode == CaptureMode.VIDEO) segmentWidth else 0.dp,
+        animationSpec = tween(durationMillis = 180),
+        label = "cameraModeThumb",
     )
+
+    Box(
+        modifier = modifier
+            .width(trackWidth)
+            .height(trackHeight)
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color.Black.copy(alpha = 0.55f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
+            .padding(inset)
+            .alpha(if (enabled) 1f else 0.5f),
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(7.dp))
+                .background(Color.White),
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = enabled, onClick = onSelectPhoto),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Photo",
+                    color = if (selectedMode == CaptureMode.PHOTO) {
+                        Color.Black
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(7.dp))
+                    .clickable(enabled = enabled, onClick = onSelectVideo),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Video",
+                    color = if (selectedMode == CaptureMode.VIDEO) {
+                        Color.Black
+                    } else {
+                        Color.White.copy(alpha = 0.85f)
+                    },
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 14.sp,
+                )
+            }
+        }
+    }
 }
 
 @Composable
