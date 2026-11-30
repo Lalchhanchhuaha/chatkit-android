@@ -40,11 +40,11 @@ Then add the library module dependency:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.50")
+    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.51")
 }
 ```
 
-For development snapshots, replace `v1.6.50` with `main-SNAPSHOT`. Tagged versions are recommended
+For development snapshots, replace `v1.6.51` with `main-SNAPSHOT`. Tagged versions are recommended
 for production because they are immutable after JitPack builds them.
 
 ## Add the source module
@@ -134,13 +134,14 @@ For edge-to-edge hosts, use `android:windowSoftInputMode="adjustResize"`.
 ./gradlew :chatkit:publishReleasePublicationToMavenLocal
 ```
 
-Local Maven coordinates: `com.chatkit:chatkit:1.6.50`. Minimum Android version: API 24; `java.time` is
+Local Maven coordinates: `com.chatkit:chatkit:1.6.51`. Minimum Android version: API 24; `java.time` is
 supported through core-library desugaring.
 
 ## Releases
 
 | Version | Notes |
 |---------|--------|
+| 1.6.51 | Fullscreen media viewer uses the native Android dialog transition instead of a custom zoom animation (less delay on open) |
 | 1.6.50 | Camera keeps Photo and Video outputs bound together, so switching modes no longer rebinds or blanks the preview; falls back to per-mode binding on devices that refuse the combination |
 | 1.6.49 | Camera logs the bind exception (tag `ChatKitCamera`) when a Photo/Video switch fails, instead of silently reverting the mode |
 | 1.6.48 | iOS-style Photo/Video segmented control in the camera with a sliding selection thumb |

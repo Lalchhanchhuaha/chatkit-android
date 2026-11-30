@@ -1178,7 +1178,7 @@ private fun MediaAttachmentTile(
 }
 
 
-/** Fullscreen media dialog that zooms/scales in instead of sliding up like a sheet. */
+/** Fullscreen media dialog using the native Android window transition (no extra Compose delay). */
 @Composable
 private fun ZoomDialog(
     onDismissRequest: () -> Unit,
@@ -1193,26 +1193,7 @@ private fun ZoomDialog(
             dismissOnClickOutside = false,
         ),
     ) {
-        val view = LocalView.current
-        SideEffect {
-            // Disable the platform dialog slide-up so only our zoom animation plays.
-            (view.parent as? DialogWindowProvider)?.window?.setWindowAnimations(0)
-        }
-        var visible by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { visible = true }
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(animationSpec = tween(90)) + scaleIn(
-                initialScale = 0.94f,
-                animationSpec = tween(120),
-            ),
-            exit = fadeOut(animationSpec = tween(90)) + scaleOut(
-                targetScale = 0.94f,
-                animationSpec = tween(120),
-            ),
-        ) {
-            content()
-        }
+        content()
     }
 }
 
