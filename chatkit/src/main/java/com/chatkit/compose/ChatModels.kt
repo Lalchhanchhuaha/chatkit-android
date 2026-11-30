@@ -259,6 +259,7 @@ internal fun reconcileMessages(
     hostMessages: List<ChatMessage>,
     optimisticMessages: List<ChatMessage>,
 ): List<ChatMessage> {
+    if (optimisticMessages.isEmpty()) return hostMessages
     val hostIds = hostMessages.asSequence().map(ChatMessage::id).toHashSet()
     return hostMessages + optimisticMessages.filterNot { it.id in hostIds }
 }
