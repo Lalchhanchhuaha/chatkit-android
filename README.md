@@ -40,11 +40,11 @@ Then add the library module dependency:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.53")
+    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.54")
 }
 ```
 
-For development snapshots, replace `v1.6.53` with `main-SNAPSHOT`. Tagged versions are recommended
+For development snapshots, replace `v1.6.54` with `main-SNAPSHOT`. Tagged versions are recommended
 for production because they are immutable after JitPack builds them.
 
 ## Add the source module
@@ -134,13 +134,14 @@ For edge-to-edge hosts, use `android:windowSoftInputMode="adjustResize"`.
 ./gradlew :chatkit:publishReleasePublicationToMavenLocal
 ```
 
-Local Maven coordinates: `com.chatkit:chatkit:1.6.53`. Minimum Android version: API 24; `java.time` is
+Local Maven coordinates: `com.chatkit:chatkit:1.6.54`. Minimum Android version: API 24; `java.time` is
 supported through core-library desugaring.
 
 ## Releases
 
 | Version | Notes |
 |---------|--------|
+| 1.6.54 | Link support: URLs in messages and the composer are underlined and tappable, with a link preview card (title, host, and image via OpenGraph, disk-cached) and a dismissible composer preview |
 | 1.6.53 | Message list does less work per update: skips the optimistic-message merge when none are pending, builds day keys without string formatting, and skips a redundant scroll on open |
 | 1.6.52 | Fullscreen photos open from the tapped bubble's preview (no blank frame); video shows the poster until the first frame renders and creates the player after the dialog opens |
 | 1.6.51 | Fullscreen media viewer uses the native Android dialog transition instead of a custom zoom animation (less delay on open) |

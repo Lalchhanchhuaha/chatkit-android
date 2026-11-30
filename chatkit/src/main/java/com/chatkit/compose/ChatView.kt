@@ -181,6 +181,7 @@ public fun ChatView(
     val audioPlayer = remember(context) { AudioPlayerController(context.applicationContext) }
 
     var draft by remember(conversationId) { mutableStateOf("") }
+    var dismissedComposerLinkUrl by remember(conversationId) { mutableStateOf<String?>(null) }
     var replyingTo by remember(conversationId) { mutableStateOf<ChatMessage?>(null) }
     var isAttachmentPickerPresented by remember(conversationId) { mutableStateOf(false) }
     var isCameraPresented by remember(conversationId) { mutableStateOf(false) }
@@ -813,6 +814,36 @@ public fun ChatView(
                     onDelete = ::deleteSelectedMessages,
                 )
             } else {
+            val detectedComposerLinkUrl = remember(draft, isEditingMessage) {
+                if (isEditingMessage) null else ChatLinkSupport.firstUrl(draft)
+            }
+            LaunchedEffect(detectedComposerLinkUrl) {
+                if (dismissedComposerLinkUrl != null && detectedComposerLinkUrl != dismissedComposerLinkUrl) {
+                    dismissedComposerLinkUrl = null
+                }
+            }
+            val composerLinkUrl = if (
+                detectedComposerLinkUrl != null &&
+                detectedComposerLinkUrl != dismissedComposerLinkUrl &&
+                !isVoiceRecorderActive
+            ) {
+                detectedComposerLinkUrl
+            } else {
+                null
+            }
+            if (composerLinkUrl != null) {
+                ChatLinkPreviewCard(
+                    url = composerLinkUrl,
+                    isIncoming = true,
+                    showsDismiss = true,
+                    onDismiss = { dismissedComposerLinkUrl = composerLinkUrl },
+                    messageTextColor = theme.incomingTextColor,
+                    secondaryTextColor = theme.incomingTimestampColor,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .padding(top = 8.dp),
+                )
+            }
             editingMessage?.let { message ->
                 EditingComposerPreview(
                     message = message,
