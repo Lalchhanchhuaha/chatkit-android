@@ -105,7 +105,12 @@ public fun ChatScreen(
     attachmentResolver: AttachmentResolver = AttachmentResolver.None,
     isTyping: Boolean = false,
     typingIndicatorText: String = "Typing…",
+    /** Peer is recording a voice message (iOS `isRecordingVoice`). Replaces the typing indicator. */
+    isRecordingVoice: Boolean = false,
+    recordingIndicatorText: String = "",
     onTyping: () -> Unit = {},
+    /** Local mic presence: `true` when hold-to-record starts, `false` on release/cancel/send. */
+    onVoiceRecordingPresenceChanged: (Boolean) -> Unit = {},
     onSubmit: ((ChatDraft) -> Unit)? = null,
     onSendText: (String) -> Unit = {},
     onMediaPicked: (List<ChatMediaAttachment>) -> Unit = {},
@@ -141,7 +146,10 @@ public fun ChatScreen(
         theme = theme,
         isTyping = isTyping,
         typingIndicatorText = typingIndicatorText,
+        isRecordingVoice = isRecordingVoice,
+        recordingIndicatorText = recordingIndicatorText,
         onTyping = onTyping,
+        onVoiceRecordingPresenceChanged = onVoiceRecordingPresenceChanged,
         showsComposer = config.showComposer,
         showsVoiceRecorder = config.enableVoiceRecorder,
         showsVideoAttachments = config.enableVideoAttachments,

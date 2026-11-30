@@ -40,11 +40,11 @@ Then add the library module dependency:
 
 ```kotlin
 dependencies {
-    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.44")
+    implementation("com.github.Lalchhanchhuaha:chatkit-android:v1.6.45")
 }
 ```
 
-For development snapshots, replace `v1.6.44` with `main-SNAPSHOT`. Tagged versions are recommended
+For development snapshots, replace `v1.6.45` with `main-SNAPSHOT`. Tagged versions are recommended
 for production because they are immutable after JitPack builds them.
 
 ## Add the source module
@@ -134,13 +134,14 @@ For edge-to-edge hosts, use `android:windowSoftInputMode="adjustResize"`.
 ./gradlew :chatkit:publishReleasePublicationToMavenLocal
 ```
 
-Local Maven coordinates: `com.chatkit:chatkit:1.6.44`. Minimum Android version: API 24; `java.time` is
+Local Maven coordinates: `com.chatkit:chatkit:1.6.45`. Minimum Android version: API 24; `java.time` is
 supported through core-library desugaring.
 
 ## Releases
 
 | Version | Notes |
 |---------|--------|
+| 1.6.45 | Faster incoming media: decoded previews reused when rows re-enter, attachment resolution off the main thread, larger preview cache; voice-recording presence emitted on hold/release |
 | 1.6.44 | Waveform bars sampled from real voice audio (iOS parity); voice-recording indicator in message list; selection toolbar drops Reply and tightens Edit eligibility |
 | 1.6.41 | Native-like camera quality + tap AF/AE; fix uneven bubble gaps on direction changes |
 | 1.6.40 | Continuous camera AF/AE/AWB (no locked exposure after tap); reply-quote media thumb padding |

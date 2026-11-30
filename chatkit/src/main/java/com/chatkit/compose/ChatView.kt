@@ -62,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -637,6 +638,16 @@ public fun ChatView(
 
     val canSend = draft.isNotBlank() || pendingMedia.isNotEmpty() || pendingDocuments.isNotEmpty()
     val isVoiceRecorderActive = isRecording || isVoiceGestureActive
+    // iOS emits recording presence as soon as the mic is held and clears it on
+    // release/cancel/send/leave. One effect keeps every path (gesture, lock, cancel) in sync.
+    val currentOnVoiceRecordingPresenceChanged by rememberUpdatedState(onVoiceRecordingPresenceChanged)
+    LaunchedEffect(isVoiceRecorderActive) {
+        if (isVoiceRecorderActive) currentOnVoiceRecordingPresenceChanged(true)
+        else currentOnVoiceRecordingPresenceChanged(false)
+    }
+    DisposableEffect(Unit) {
+        onDispose { currentOnVoiceRecordingPresenceChanged(false) }
+    }
     val voiceDuration = rememberVoiceDurationMillis(isRecording, recorder)
     val voiceLevel = rememberVoiceLevel(isRecording, recorder)
     val density = LocalDensity.current
