@@ -123,6 +123,8 @@ public fun ChatView(
     theme: ChatTheme = ChatTheme(),
     isTyping: Boolean = false,
     typingIndicatorText: String = "Typing…",
+    isRecordingVoice: Boolean = false,
+    recordingIndicatorText: String = "",
     showsVoiceRecorder: Boolean = true,
     showsVideoAttachments: Boolean = true,
     allowsMultipleDocumentSelection: Boolean = true,
@@ -142,6 +144,7 @@ public fun ChatView(
     onVoiceRecordTap: () -> Unit = {},
     onVoiceRecorded: (uri: Uri, durationMillis: Long) -> Unit = { _, _ -> },
     onVoiceRecordingCancelled: () -> Unit = {},
+    onVoiceRecordingPresenceChanged: (Boolean) -> Unit = {},
     onOptimisticMessage: (ChatMessage) -> Unit = {},
     onCancelAttachmentUpload: (ChatAttachment) -> Unit = {},
     onCancelAttachmentDownload: (ChatAttachment) -> Unit = {},
@@ -396,14 +399,12 @@ public fun ChatView(
 
     fun canSelectMessage(message: ChatMessage): Boolean {
         // iOS: delete-for-everyone tombstones stay selectable so the bubble can be
-        // removed locally. Reply/edit stay disabled for those rows in the toolbar.
-        if (message.isDeletedPlaceholder()) return onDeleteMessage != null
-        // Selection eligibility is row-based, not edit eligibility. Attachments and
-        // incoming messages must still be selectable for reply/delete; the toolbar
-        // separately decides whether Edit is valid for the final selection.
-        return (swipeToReplyEnabled && showsComposer) ||
-            onDeleteMessage != null ||
-            onEditMessage != null
+        // removed locally. Edit stays disabled for those rows in the toolbar.
+        if (onDeleteMessage != null) return true
+        if (message.isDeletedPlaceholder()) return false
+        return onEditMessage != null &&
+            message.attachments.isEmpty() &&
+            message.canEdit(Instant.now(), modificationWindowMillis)
     }
 
     fun beginMessageSelection(message: ChatMessage) {
@@ -424,14 +425,6 @@ public fun ChatView(
         } else {
             selectedMessageIds + message.id
         }
-    }
-
-    fun replyToSelectedMessage() {
-        val selected = displayedMessages.singleOrNull { it.id in selectedMessageIds } ?: return
-        if (selected.isDeletedPlaceholder()) return
-        selectedMessageIds = emptySet()
-        replyingTo = selected
-        onReplyToMessage(selected)
     }
 
     fun beginEditingSelected() {
@@ -670,6 +663,8 @@ public fun ChatView(
                     listState = listState,
                     showsSender = showsSender,
                     theme = theme,
+                    isRecordingVoice = isRecordingVoice,
+                    recordingIndicatorText = recordingIndicatorText,
                     isViewingNewest = isViewingNewest,
                     unreadIncomingCount = unreadIncomingCount,
                     onTranscriptTap = ::dismissInputPanels,
@@ -772,7 +767,7 @@ public fun ChatView(
             )
         }
 
-        if (showsComposer) Column(
+        if (isMessageSelectionMode || showsComposer) Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(theme.composerBarColor)
@@ -781,15 +776,18 @@ public fun ChatView(
                     alignment = Alignment.BottomCenter,
                 ),
         ) {
-            HorizontalDivider(color = Color.Black.copy(alpha = 0.08f))
+            HorizontalDivider(
+                thickness = 0.5.dp,
+                color = if (isMessageSelectionMode) {
+                    theme.composerFieldBorderColor.copy(alpha = 0.45f)
+                } else {
+                    Color.Black.copy(alpha = 0.08f)
+                },
+            )
             if (isMessageSelectionMode) {
                 val selectedMessages = displayedMessages.filter { it.id in selectedMessageIds }
                 MessageSelectionToolbar(
                     count = selectedMessageIds.size,
-                    canReply = selectedMessages.size == 1 &&
-                        swipeToReplyEnabled &&
-                        showsComposer &&
-                        selectedMessages.none(ChatMessage::isDeletedPlaceholder),
                     canEdit = selectedMessages.size == 1 &&
                         selectedMessages.firstOrNull()?.let {
                             onEditMessage != null &&
@@ -800,7 +798,6 @@ public fun ChatView(
                     canDelete = onDeleteMessage != null,
                     theme = theme,
                     onCancel = { selectedMessageIds = emptySet() },
-                    onReply = ::replyToSelectedMessage,
                     onEdit = ::beginEditingSelected,
                     onDelete = ::deleteSelectedMessages,
                 )
@@ -1111,12 +1108,10 @@ private fun EditingComposerPreview(
 @Composable
 private fun MessageSelectionToolbar(
     count: Int,
-    canReply: Boolean,
     canEdit: Boolean,
     canDelete: Boolean,
     theme: ChatTheme,
     onCancel: () -> Unit,
-    onReply: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -1124,7 +1119,8 @@ private fun MessageSelectionToolbar(
         modifier = Modifier
             .fillMaxWidth()
             .background(theme.composerBarColor)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -1141,28 +1137,10 @@ private fun MessageSelectionToolbar(
         Text(
             text = if (count == 1) "1 selected" else "$count selected",
             color = theme.incomingTextColor,
-            fontSize = 14.sp,
+            fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.weight(1f))
-        if (canReply) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(theme.accentColor)
-                    .clickable(onClick = onReply)
-                    .semantics { contentDescription = "Reply to message" },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Reply,
-                    contentDescription = null,
-                    tint = theme.accentContentColor,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
         if (canEdit) {
             Box(
                 modifier = Modifier
@@ -1185,7 +1163,7 @@ private fun MessageSelectionToolbar(
             Icon(
                 painter = painterResource(R.drawable.delete),
                 contentDescription = null,
-                tint = Color.Red,
+                tint = if (count == 0) theme.incomingTimestampColor.copy(alpha = 0.45f) else Color.Red,
                 modifier = Modifier
                     .size(36.dp)
                     .clickable(enabled = count > 0, onClick = onDelete)

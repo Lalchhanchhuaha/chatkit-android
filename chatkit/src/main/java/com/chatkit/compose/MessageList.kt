@@ -1,5 +1,7 @@
 package com.chatkit.compose
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -10,9 +12,14 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -132,6 +139,7 @@ private val MessagePlacementAnimation = spring<IntOffset>(
     visibilityThreshold = IntOffset(1, 1),
 )
 private const val TypingIndicatorKey = "chatkit-typing"
+private const val VoiceRecordingIndicatorKey = "chatkit-voice-recording"
 
 @Composable
 internal fun MessageList(
@@ -142,6 +150,8 @@ internal fun MessageList(
     theme: ChatTheme,
     isTyping: Boolean = false,
     typingIndicatorText: String = "Typing…",
+    isRecordingVoice: Boolean = false,
+    recordingIndicatorText: String = "",
     isViewingNewest: Boolean,
     unreadIncomingCount: Int,
     onTranscriptTap: () -> Unit,
@@ -409,7 +419,17 @@ internal fun MessageList(
             // Index 0 stays at the visual bottom. Keeping typing here (instead of
             // outside the list) lets animateItem move it with surrounding bubbles
             // when a new message slides in.
-            if (isTyping) {
+            if (isRecordingVoice) {
+                item(key = VoiceRecordingIndicatorKey) {
+                    AnimatedListRow(
+                        animate = animateTranscriptChanges,
+                        itemKey = VoiceRecordingIndicatorKey,
+                        seenItemKeys = seenItemKeys,
+                    ) {
+                        VoiceRecordingIndicatorBubble(recordingIndicatorText, theme)
+                    }
+                }
+            } else if (isTyping) {
                 item(key = TypingIndicatorKey) {
                     AnimatedListRow(
                         animate = animateTranscriptChanges,
@@ -877,15 +897,19 @@ internal fun MessageBubble(
                     .padding(start = 14.dp),
             )
         }
+        val rowHighlightColor by animateColorAsState(
+            targetValue = if (isSelected || isReplyJumpHighlighted) {
+                theme.accentColor.copy(alpha = 0.12f)
+            } else {
+                Color.Transparent
+            },
+            animationSpec = tween(durationMillis = 180),
+            label = "messageSelectionHighlight",
+        )
         Row(
             Modifier
                 .fillMaxWidth()
-                .background(
-                    when {
-                        isSelected || isReplyJumpHighlighted -> theme.accentColor.copy(alpha = 0.12f)
-                        else -> Color.Transparent
-                    },
-                )
+                .background(rowHighlightColor)
                 .offset { IntOffset(swipeOffset.roundToInt(), 0) }
                 .then(swipeModifier)
                 .then(rowGestureModifier)
@@ -897,9 +921,21 @@ internal fun MessageBubble(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isMessageSelectionMode) {
-                MessageSelectionCheckmark(isSelected = isSelected, theme = theme)
-                Spacer(Modifier.width(8.dp))
+            AnimatedVisibility(
+                visible = isMessageSelectionMode,
+                enter = fadeIn(animationSpec = tween(180)) + scaleIn(
+                    initialScale = 0.72f,
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                ),
+                exit = fadeOut(animationSpec = tween(150)) + scaleOut(
+                    targetScale = 0.72f,
+                    animationSpec = tween(150),
+                ),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    MessageSelectionCheckmark(isSelected = isSelected, theme = theme)
+                    Spacer(Modifier.width(8.dp))
+                }
             }
             // Match iOS: the selection check has one stable leading location for
             // both directions; only the outgoing bubble is pushed to the trailing edge.
@@ -1084,7 +1120,11 @@ internal fun MessageBubble(
                 modifier = Modifier
                     .matchParentSize()
                     .zIndex(100f)
-                    .clickable(onClick = onSelectionTap)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onSelectionTap,
+                    )
                     .semantics {
                         contentDescription = if (isSelected) {
                             "Deselect message"
@@ -1761,6 +1801,125 @@ internal fun DateSeparator(label: String, theme: ChatTheme) {
  * WhatsApp/iMessage-style typing indicator: an incoming bubble with the same tail shape
  * as a regular incoming message, containing three bouncing dots.
  */
+/**
+ * Peer voice-recording presence indicator matching iOS `VoiceRecordingIndicator`:
+ * pulsing mic icon + 3 bouncing dots in the shared presence bubble.
+ */
+@Composable
+internal fun VoiceRecordingIndicatorBubble(label: String, theme: ChatTheme) {
+    val corner = if (theme.bubbleCornerRadius == Dp.Unspecified) 12.dp else theme.bubbleCornerRadius
+    val bubbleShape = RoundedCornerShape(
+        topStart = corner,
+        topEnd = corner,
+        bottomStart = 0.dp,
+        bottomEnd = corner,
+    )
+    val transition = rememberInfiniteTransition(label = "voice-recording-indicator")
+    val micAlpha by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(420, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "micAlpha",
+    )
+    val dot1Alpha by transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot1Alpha",
+    )
+    val dot2Alpha by transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, delayMillis = 150, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot2Alpha",
+    )
+    val dot3Alpha by transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, delayMillis = 300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot3Alpha",
+    )
+    val dot1Offset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot1Y",
+    )
+    val dot2Offset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, delayMillis = 150, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot2Y",
+    )
+    val dot3Offset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = -4f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(450, delayMillis = 300, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "recDot3Y",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label.ifBlank { "Recording a voice message" }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .background(theme.typingIndicatorBubbleColor, bubbleShape)
+                .border(1.dp, theme.incomingBubbleBorderColor, bubbleShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = theme.accentColor.copy(alpha = micAlpha),
+                modifier = Modifier.size(14.dp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val dots = listOf(dot1Alpha to dot1Offset, dot2Alpha to dot2Offset, dot3Alpha to dot3Offset)
+                dots.forEach { (alpha, offsetY) ->
+                    Box(
+                        Modifier
+                            .offset(y = offsetY.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(theme.typingIndicatorTextColor.copy(alpha = alpha)),
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun TypingIndicatorBubble(label: String, theme: ChatTheme) {
     val corner = if (theme.bubbleCornerRadius == Dp.Unspecified) 12.dp else theme.bubbleCornerRadius

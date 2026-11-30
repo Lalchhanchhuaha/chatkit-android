@@ -117,8 +117,8 @@ private val SingleMediaMinimumHeight = 160.dp
 private val SingleMediaMaximumHeight = 320.dp
 private val SinglePortraitMediaMaximumHeight = 340.dp
 private val MediaGridSpacing = 4.dp
-private const val WaveformBarCount = 28
-private val WaveformBarSpacing = 2.dp
+private const val WaveformBarCount = AudioWaveformSampler.DefaultBarCount
+private val WaveformBarSpacing = 1.5.dp
 private const val AttachmentPreviewCacheKilobytes = 24 * 1024
 private val AttachmentPreviewCache = object : LruCache<String, ImageBitmap>(
     AttachmentPreviewCacheKilobytes,
@@ -1684,9 +1684,23 @@ internal fun VoiceMessageRow(
     onRetryAttachment: (ChatAttachment) -> Unit = {},
     audioPlayer: AudioPlayerController,
 ) {
+    val context = LocalContext.current
     var downloadCancelled by remember(attachment.id) { mutableStateOf(false) }
     var resolvedUri by remember(attachment.id, attachment.localUri) {
         mutableStateOf(attachment.localUri)
+    }
+    var waveformSamples by remember(attachment.id) {
+        mutableStateOf(
+            AudioWaveformSampler.cached(attachment.id) ?: AudioWaveformSampler.placeholder(),
+        )
+    }
+    LaunchedEffect(attachment.id, resolvedUri) {
+        val uri = resolvedUri ?: return@LaunchedEffect
+        waveformSamples = AudioWaveformSampler.samples(
+            context = context,
+            key = attachment.id,
+            uri = uri,
+        )
     }
     var isLoading by remember(attachment.id) { mutableStateOf(false) }
     var downloadProgress by remember(attachment.id) { mutableFloatStateOf(0f) }
@@ -1830,6 +1844,7 @@ internal fun VoiceMessageRow(
         }
 
         AudioWaveform(
+            samples = waveformSamples,
             progress = progress,
             activeColor = waveActive,
             inactiveColor = waveInactive,
@@ -1851,24 +1866,35 @@ internal fun VoiceMessageRow(
 
 @Composable
 private fun AudioWaveform(
+    samples: List<Float>,
     progress: Float,
     activeColor: Color,
     inactiveColor: Color,
     modifier: Modifier = Modifier,
 ) {
+    val bars = if (samples.isEmpty()) AudioWaveformSampler.placeholder() else samples
     Canvas(modifier = modifier.fillMaxWidth()) {
+        val barCount = bars.size
         val spacing = WaveformBarSpacing.toPx()
-        val barWidth = max(1f, (size.width - (WaveformBarCount - 1) * spacing) / WaveformBarCount)
+        val barWidth = max(1.5.dp.toPx(), (size.width - (barCount - 1) * spacing) / barCount)
+        val totalWidth = barCount * barWidth + (barCount - 1) * spacing
+        val scaleX = if (totalWidth > size.width && totalWidth > 0f) size.width / totalWidth else 1f
+        val drawnWidth = barWidth * scaleX
+        val step = (barWidth + spacing) * scaleX
+        val startX = ((size.width - totalWidth * scaleX) / 2f).coerceAtLeast(0f)
+        val maxBarHeight = max(10.dp.toPx(), size.height)
+        val minBarHeight = 3.dp.toPx()
         val midY = size.height / 2f
-        for (index in 0 until WaveformBarCount) {
-            val barHeight = (7f + ((index * 11) % 15)).dp.toPx()
-            val filled = (index + 1).toFloat() / WaveformBarCount <= progress
-            val left = index * (barWidth + spacing)
+        for (index in 0 until barCount) {
+            val sample = bars[index].coerceIn(0.08f, 1f)
+            val barHeight = max(minBarHeight, maxBarHeight * sample).coerceAtMost(size.height)
+            val played = (index + 0.5f) < (barCount * progress)
+            val left = startX + index * step
             drawRoundRect(
-                color = if (filled) activeColor else inactiveColor,
+                color = if (played) activeColor else inactiveColor,
                 topLeft = Offset(left, midY - barHeight / 2f),
-                size = Size(barWidth, barHeight),
-                cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f),
+                size = Size(drawnWidth, barHeight),
+                cornerRadius = CornerRadius(drawnWidth / 2f, drawnWidth / 2f),
             )
         }
     }

@@ -80,7 +80,7 @@ import kotlin.math.sin
 private val CancelArmDp = 40.dp
 private val InstantCancelDp = 110.dp
 private val LockArmDp = 50.dp
-private const val WaveformBarCount = 24
+private const val WaveformBarCount = 32
 
 internal data class VoiceGestureDecision(
     val dragX: Float,
@@ -352,7 +352,7 @@ internal fun UnlockedVoiceRecordingStatus(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .height(24.dp)
+                    .height(26.dp)
                     .widthIn(min = 0.dp),
             )
             Row(
@@ -430,7 +430,7 @@ internal fun LockedVoiceRecordingStatus(
             color = theme.accentColor,
             modifier = Modifier
                 .weight(1f)
-                .height(24.dp)
+                .height(26.dp)
                 .widthIn(min = 0.dp),
         )
         Box(
@@ -528,27 +528,40 @@ private fun VoiceWaveform(
     color: Color,
     modifier: Modifier = Modifier,
 ) {
+    // Matches iOS TimelineView(.animation(minimumInterval: 0.08)) so bars scroll
+    // smoothly toward the trailing edge even between durationMillis ticks.
+    var clockSeconds by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(80L)
+            clockSeconds = System.currentTimeMillis()
+        }
+    }
+    val seed = max(timeSeconds, (clockSeconds % 1_000_000L) / 1000.0)
     Canvas(modifier = modifier.fillMaxWidth()) {
-        val spacing = 2.dp.toPx()
-        val barWidth = 2.dp.toPx()
+        val spacing = 1.5.dp.toPx()
+        val barWidth = 2.2.dp.toPx()
         val barCount = WaveformBarCount
         val totalBarsWidth = barCount * barWidth + (barCount - 1) * spacing
-        val startX = 0f
         val midY = size.height / 2f
-        val clampedLevel = max(0.15f, level)
+        val clampedLevel = max(0.12f, level)
         val available = size.width
         val scaleX = if (totalBarsWidth > available && totalBarsWidth > 0f) {
             available / totalBarsWidth
         } else {
             1f
         }
+        val drawnWidth = barWidth * scaleX
+        val step = (barWidth + spacing) * scaleX
+        val startX = ((available - totalBarsWidth * scaleX) / 2f).coerceAtLeast(0f)
         for (index in 0 until barCount) {
-            val phase = sin((index * 0.72) + (timeSeconds * 9))
-            val normalizedPhase = ((phase + 1.0) / 2.0).toFloat()
-            val barHeight = (4.dp.toPx() + (18.dp.toPx() * clampedLevel * normalizedPhase))
+            // Newer levels toward the trailing edge (iOS ChatKit / WhatsApp style).
+            val age = (barCount - 1 - index).toDouble()
+            val pulse = abs(sin((seed * 6.5) - (age * 0.35))).toFloat()
+            val heightFactor = clampedLevel * (0.35f + (0.65f * pulse))
+            val barHeight = (4.dp.toPx() + (20.dp.toPx() * heightFactor))
                 .coerceAtMost(size.height)
-            val left = startX + index * (barWidth + spacing) * scaleX
-            val drawnWidth = barWidth * scaleX
+            val left = startX + index * step
             drawRoundRect(
                 color = color,
                 topLeft = Offset(left, midY - barHeight / 2f),
