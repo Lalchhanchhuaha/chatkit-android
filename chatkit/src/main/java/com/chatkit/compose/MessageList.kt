@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -102,10 +103,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
@@ -872,6 +877,14 @@ internal fun MessageBubble(
         } else {
             null
         }
+        val isDeleted = message.isDeletedPlaceholder()
+        val firstLinkUrl = remember(trimmedText, callLog, isDeleted, hasText) {
+            if (callLog == null && !isDeleted && hasText) {
+                ChatLinkSupport.firstUrl(trimmedText)
+            } else {
+                null
+            }
+        }
         val contentBubbleWidth = when {
             callLog != null -> minOf(maxBubble, 228.dp)
             hasVisualMedia -> maxOf(
@@ -883,11 +896,12 @@ internal fun MessageBubble(
             hasMedia -> maxBubble
             else -> ChatBubbleMetrics.MinimumWidth
         }
-        val bubbleWidth = if (message.replyToMessageId != null) {
-            maxOf(contentBubbleWidth, minOf(maxBubble, 240.dp))
-        } else {
-            contentBubbleWidth
+        val minWidthWithExtras = when {
+            firstLinkUrl != null -> minOf(maxBubble, 250.dp)
+            message.replyToMessageId != null -> minOf(maxBubble, 240.dp)
+            else -> contentBubbleWidth
         }
+        val bubbleWidth = maxOf(contentBubbleWidth, minWidthWithExtras)
 
         if (swipeProgress > 0.01f) {
             SwipeReplyAffordance(
@@ -1072,6 +1086,22 @@ internal fun MessageBubble(
                                 onSingleImageBubbleWidthChanged = {},
                             )
                         }
+                        if (firstLinkUrl != null && !hasMediaAttachments) {
+                            ChatLinkPreviewCard(
+                                url = firstLinkUrl,
+                                isIncoming = incoming,
+                                opensOnTap = !isMessageSelectionMode,
+                                messageTextColor = textColor,
+                                secondaryTextColor = timestampColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp)
+                                    .padding(
+                                        top = if (message.replyToMessageId == null) 8.dp else 2.dp,
+                                        bottom = 2.dp,
+                                    ),
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1082,7 +1112,7 @@ internal fun MessageBubble(
                                 .padding(
                                     top = when {
                                         isVoicePrimaryBubble -> 2.dp
-                                        !hasMediaAttachments && message.replyToMessageId == null -> 6.dp
+                                        !hasMediaAttachments && message.replyToMessageId == null && firstLinkUrl == null -> 6.dp
                                         hasText || !hasMediaAttachments -> 5.dp
                                         else -> 2.dp
                                     },
@@ -1100,6 +1130,7 @@ internal fun MessageBubble(
                                 textColor = textColor,
                                 timestampColor = timestampColor,
                                 theme = theme,
+                                linksEnabled = !isMessageSelectionMode && !isDeleted,
                                 onRetry = onRetry,
                                 deliveryStatusContent = deliveryStatusContent,
                             )
@@ -1187,6 +1218,7 @@ private fun MessageBubbleCaptionOrFooter(
     textColor: Color,
     timestampColor: Color,
     theme: ChatTheme,
+    linksEnabled: Boolean = true,
     onRetry: () -> Unit,
     deliveryStatusContent: (@Composable (status: DeliveryStatus, onRetry: () -> Unit) -> Unit)?,
 ) {
@@ -1201,6 +1233,7 @@ private fun MessageBubbleCaptionOrFooter(
             textColor = textColor,
             timestampColor = timestampColor,
             theme = theme,
+            linksEnabled = linksEnabled,
             onRetry = onRetry,
             deliveryStatusContent = deliveryStatusContent,
         )
@@ -1362,22 +1395,55 @@ private fun InlineTimestampCaption(
     textColor: Color,
     timestampColor: Color,
     theme: ChatTheme,
+    linksEnabled: Boolean = true,
     onRetry: () -> Unit,
     deliveryStatusContent: (@Composable (status: DeliveryStatus, onRetry: () -> Unit) -> Unit)?,
 ) {
+    val context = LocalContext.current
+    val isDark = isSystemInDarkTheme()
+    val linkColor = remember(isDark) { ChatLinkSupport.linkColor(isDark) }
+    val detectedLinks = remember(text) { ChatLinkSupport.detectedLinks(text) }
     val messageStyle = androidx.compose.ui.text.TextStyle(
         color = textColor,
         fontSize = 14.sp,
         lineHeight = 19.sp,
     )
+    val annotated = remember(text, placeholder, detectedLinks, linkColor, linksEnabled) {
+        buildAnnotatedString {
+            append(text)
+            if (detectedLinks.isNotEmpty()) {
+                val linkStyle = SpanStyle(
+                    color = linkColor,
+                    textDecoration = TextDecoration.Underline,
+                )
+                detectedLinks.forEach { link ->
+                    if (link.start >= 0 && link.end <= text.length && link.start < link.end) {
+                        if (linksEnabled) {
+                            addLink(
+                                url = LinkAnnotation.Url(
+                                    url = link.url,
+                                    styles = TextLinkStyles(style = linkStyle),
+                                    linkInteractionListener = LinkInteractionListener {
+                                        ChatLinkSupport.openUrl(context, link.url)
+                                    },
+                                ),
+                                start = link.start,
+                                end = link.end,
+                            )
+                        } else {
+                            addStyle(linkStyle, link.start, link.end)
+                        }
+                    }
+                }
+            }
+            withStyle(SpanStyle(color = Color.Transparent, fontSize = 10.sp)) {
+                append(placeholder)
+            }
+        }
+    }
     Box(Modifier.fillMaxWidth()) {
         Text(
-            text = buildAnnotatedString {
-                append(text)
-                withStyle(SpanStyle(color = Color.Transparent, fontSize = 10.sp)) {
-                    append(placeholder)
-                }
-            },
+            text = annotated,
             style = messageStyle,
             modifier = Modifier.fillMaxWidth(),
         )
